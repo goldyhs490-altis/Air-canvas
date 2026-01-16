@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Stark HUD v9.0 - Optimized AB Edition</title>
+    
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Orbitron', sans-serif; }
+        #canvas-container { position: absolute; width: 100vw; height: 100vh; z-index: 1; }
+
+        /* Sleek Glass UI */
+        #webcam-container {
+            position: absolute; top: 15px; left: 15px; width: 160px; height: 120px;
+            border: 1px solid rgba(0, 255, 255, 0.3); border-radius: 8px; 
+            overflow: hidden; z-index: 10; opacity: 0.5;
+        }
+        video { transform: scaleX(-1); width: 100%; height: 100%; object-fit: cover; }
+
+        #ui-panel {
+            position: absolute; left: 15px; top: 150px; width: 180px; padding: 12px;
+            background: rgba(0, 15, 25, 0.8); border: 1px solid rgba(0, 255, 255, 0.2); 
+            color: #0ff; z-index: 10; border-radius: 8px; backdrop-filter: blur(8px);
+        }
+
+        .hud-btn {
+            width: 100%; background: rgba(0, 255, 255, 0.05); border: 1px solid #0ff;
+            color: #0ff; padding: 6px; margin-top: 6px; cursor: pointer;
+            font-size: 10px; text-transform: uppercase; border-radius: 4px;
+        }
+        .hud-btn:hover { background: rgba(0, 255, 255, 0.2); }
+
+        .instructions {
+            font-size: 11px; margin-top: 15px; color: #ffff00; 
+            font-weight: bold; text-shadow: 0 0 5px rgba(255, 255, 0, 0.4);
+            line-height: 1.4; border-top: 1px solid rgba(0,255,255,0.1);
+            padding-top: 10px;
+        }
+
+        #status-bar {
+            position: absolute; bottom: 20px; width: 100%; text-align: center;
+            color: #0ff; font-size: 11px; letter-spacing: 4px; z-index: 10; opacity: 0.7;
+        }
+
+        /* Glowing AB Watermark */
+        #watermark {
+            position: absolute; bottom: 25px; right: 30px;
+            color: #0ff; font-size: 26px; font-weight: 900;
+            text-shadow: 0 0 10px #0ff; opacity: 0.6; z-index: 20;
+        }
+    </style>
+    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;900&display=swap" rel="stylesheet">
+</head>
+<body>
+
+    <div id="webcam-container">
+        <video id="input_video"></video>
+    </div>
+
+    <div id="ui-panel">
+        <button class="hud-btn" id="undoBtn">Undo</button>
+        <button class="hud-btn" id="redoBtn">Redo</button>
+        <button class="hud-btn" id="clearBtn">Clear Buffer</button>
+        
+        <div class="instructions">
+            ☝️ INDEX: DRAW (SMOOTH)<br>
+            ✋ PALM: HOLD 5S (SOLID)<br>
+            ✊ FIST: GRAB & MOVE
+        </div>
+    </div>
+
+    <div id="watermark">AB</div>
+    <div id="status-bar">STARK INDUSTRIES • OPTIMIZED HUD v9.0</div>
+    <div id="canvas-container"></div>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+        import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+        import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+        let scene, camera, renderer, composer, cursor, ring, handSkeleton;
+        let allStrokes = [], currentStroke = [], strokeMeshes = [], createdObjects = [], redoStack = [];
+        let grabbedObject = null, isDrawing = false, palmStartTime = null;
+        
+        const SOLIDIFY_TIME = 5000;
+        let rawPos = new THREE.Vector3(), smoothPos = new THREE.Vector3();
+        const SMOOTH_FACTOR = 0.12; 
+
+        function init() {
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 0, 12);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2)); // Performance cap
+            document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+            // Optimized Subtle Bloom
+            const renderScene = new RenderPass(scene, camera);
+            const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.4, 0.3, 0.85);
+            composer = new EffectComposer(renderer);
+            composer.addPass(renderScene);
+            composer.addPass(bloomPass);
+
+            scene.add(new THREE.AmbientLight(0xffffff, 0.4));
+            const pLight = new THREE.PointLight(0x00ffff, 100);
+            pLight.position.set(0, 10, 10);
+            scene.add(pLight);
+
+            // Subtle Grid
+            const grid = new THREE.GridHelper(50, 50, 0x00ffff, 0x001111);
+            grid.position.y = -6;
+            grid.material.opacity = 0.15;
+            grid.material.transparent = true;
+            scene.add(grid);
+
+            // Cursor & Skeleton
+            cursor = new THREE.Group();
+            cursor.add(new THREE.Mesh(new THREE.SphereGeometry(0.1, 12, 12), new THREE.MeshBasicMaterial({ color: 0x00ffff })));
+            ring = new THREE.Mesh(new THREE.RingGeometry(0.2, 0.25, 32), new THREE.MeshBasicMaterial({ color: 0x00ff00, transparent: true, opacity: 0 }));
+            cursor.add(ring);
+            scene.add(cursor);
+
+            handSkeleton = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x00ffff, transparent: true, opacity: 0.2 }));
+            scene.add(handSkeleton);
+
+            new OrbitControls(camera, renderer.domElement).enableDamping = true;
+        }
+
+        function createSolidMesh() {
+            if (allStrokes.length === 0) return;
+            const group = new THREE.Group();
+            const color = new THREE.Color().setHSL(Math.random(), 0.8, 0.5);
+
+            allStrokes.forEach(stroke => {
+                if (stroke.length < 4) return;
+                const curve = new THREE.CatmullRomCurve3(stroke);
+                const points = curve.getPoints(40); // Optimized segments
+                const shape = new THREE.Shape();
+                shape.moveTo(points[0].x, points[0].y);
+                points.forEach(p => shape.lineTo(p.x, p.y));
+                shape.closePath();
+
+                const geometry = new THREE.ExtrudeGeometry(shape, { depth: 0.3, bevelEnabled: true, bevelThickness: 0.05 });
+                geometry.center();
+                const material = new THREE.MeshStandardMaterial({ color: color, emissive: color, emissiveIntensity: 0.6 });
+                const mesh = new THREE.Mesh(geometry, material);
+                
+                const avgPos = new THREE.Vector3();
+                stroke.forEach(p => avgPos.add(p));
+                mesh.position.copy(avgPos.divideScalar(stroke.length));
+                group.add(mesh);
+            });
+
+            group.userData.phase = Math.random() * 10;
+            scene.add(group);
+            createdObjects.push(group);
+            clearDrawings();
+        }
+
+        function updateHandInteraction(gesture, pos, landmarks) {
+            cursor.position.copy(pos);
+            if (gesture === 'INDEX') {
+                isDrawing = true; palmStartTime = null; ring.material.opacity = 0;
+                if (currentStroke.length === 0 || pos.distanceTo(currentStroke[currentStroke.length-1]) > 0.05) {
+                    currentStroke.push(pos.clone());
+                    refreshLines();
+                }
+            } else {
+                if (isDrawing && currentStroke.length > 2) { allStrokes.push([...currentStroke]); currentStroke = []; }
+                isDrawing = false;
+            }
+
+            if (gesture === 'PALM' && allStrokes.length > 0) {
+                if (!palmStartTime) palmStartTime = Date.now();
+                let elapsed = Date.now() - palmStartTime;
+                ring.material.opacity = 1;
+                ring.scale.set( (elapsed/SOLIDIFY_TIME)*2.5, (elapsed/SOLIDIFY_TIME)*2.5, 1);
+                if (elapsed >= SOLIDIFY_TIME) { createSolidMesh(); palmStartTime = null; ring.material.opacity = 0; }
+            } else { palmStartTime = null; ring.material.opacity = 0; }
+
+            if (gesture === 'FIST') {
+                if (!grabbedObject) createdObjects.forEach(obj => { if (pos.distanceTo(obj.position) < 3) grabbedObject = obj; });
+                if (grabbedObject) grabbedObject.position.lerp(pos, 0.2);
+            } else grabbedObject = null;
+
+            updateSkeleton(landmarks);
+        }
+
+        function updateSkeleton(landmarks) {
+            const pts = [];
+            const conn = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+            conn.forEach(([a, b]) => {
+                const p1 = landmarks[a], p2 = landmarks[b];
+                pts.push(new THREE.Vector3((0.5-p1.x)*25, (0.5-p1.y)*18, -p1.z*20), new THREE.Vector3((0.5-p2.x)*25, (0.5-p2.y)*18, -p2.z*20));
+            });
+            handSkeleton.geometry.setFromPoints(pts);
+        }
+
+        function refreshLines() {
+            strokeMeshes.forEach(m => scene.remove(m));
+            strokeMeshes = [];
+            allStrokes.forEach(s => drawLine(s));
+            if (currentStroke.length > 1) drawLine(currentStroke);
+        }
+
+        function drawLine(points) {
+            const curve = new THREE.CatmullRomCurve3(points);
+            const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(curve.getPoints(points.length)), new THREE.LineBasicMaterial({ color: 0x00ffff }));
+            scene.add(line);
+            strokeMeshes.push(line);
+        }
+
+        function clearDrawings() { strokeMeshes.forEach(m => scene.remove(m)); strokeMeshes = []; allStrokes = []; currentStroke = []; }
+
+        function onResults(results) {
+            if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) { cursor.visible = false; handSkeleton.visible = false; return; }
+            cursor.visible = true; handSkeleton.visible = true;
+            const lm = results.multiHandLandmarks[0];
+            rawPos.set((0.5-lm[8].x)*25, (0.5-lm[8].y)*18, -lm[8].z*20);
+            const indexUp = lm[8].y < lm[6].y, middleUp = lm[12].y < lm[10].y, ringUp = lm[16].y < lm[14].y;
+            let g = 'NONE';
+            if (indexUp && !middleUp) g = 'INDEX';
+            else if (indexUp && middleUp && ringUp) g = 'PALM';
+            else if (!indexUp && !middleUp) g = 'FIST';
+            updateHandInteraction(g, smoothPos, lm);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            smoothPos.lerp(rawPos, SMOOTH_FACTOR);
+            createdObjects.forEach(obj => { if (obj !== grabbedObject) { obj.position.y += Math.sin(Date.now()*0.002 + obj.userData.phase)*0.003; obj.rotation.y += 0.004; } });
+            composer.render();
+        }
+
+        init(); animate();
+        const hands = new Hands({ locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}` });
+        hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.8, minTrackingConfidence: 0.8 });
+        hands.onResults(onResults);
+        new Camera(document.getElementById('input_video'), { onFrame: async () => { await hands.send({ image: document.getElementById('input_video') }); }, width: 640, height: 480 }).start();
+
+        document.getElementById('undoBtn').onclick = () => { const o = createdObjects.pop(); if (o) { scene.remove(o); redoStack.push(o); } };
+        document.getElementById('redoBtn').onclick = () => { const o = redoStack.pop(); if (o) { scene.add(o); createdObjects.push(o); } };
+        document.getElementById('clearBtn').onclick = () => { createdObjects.forEach(o => scene.remove(o)); createdObjects = []; redoStack = []; clearDrawings(); };
+        window.onresize = () => { camera.aspect = window.innerWidth/window.innerHeight; camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth, window.innerHeight); composer.setSize(window.innerWidth, window.innerHeight); };
+    </script>
+</body>
+</html>
